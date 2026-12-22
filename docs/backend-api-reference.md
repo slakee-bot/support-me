@@ -1204,6 +1204,8 @@ Export all user data (GDPR compliance).
 
 **Auth Required:** Yes
 
+**Rate Limit:** 5 requests per hour per user (`429 TOO_MANY_REQUESTS` with `Retry-After`)
+
 **Response:**
 ```json
 {
@@ -1238,7 +1240,7 @@ Export all user data (GDPR compliance).
 ```
 
 **Notes:**
-- Returns a downloadable JSON file
+- Streams the export as a single JSON document, sent as a file download (`Content-Disposition: attachment`) so a large account is not buffered in memory
 - Includes all user-associated data
 - Used for GDPR data export requests
 
@@ -1282,6 +1284,21 @@ Delete user account (GDPR compliance).
     "onChainSubscriptionRecords",
     "withdrawalRecords",
     "creator.username"
+  ]
+}
+```
+
+**Error Response (400):** returned when the `confirm` field is missing or is not exactly `"DELETE"`.
+
+```json
+{
+  "error": "Validation failed",
+  "code": "VALIDATION_ERROR",
+  "details": [
+    {
+      "path": "confirm",
+      "message": "Type \"DELETE\" to confirm account deletion"
+    }
   ]
 }
 ```
@@ -1612,7 +1629,8 @@ defaults below apply unless overridden.
 | `POST /api/auth/magic-link` | 30 | 5 (per email) | 15 min | `MAGIC_LINK_RATE_LIMIT_*` |
 | `POST /api/donations` | 60 | 20 (per sender wallet) | 60s | `DONATION_RATE_LIMIT_*` |
 | `GET /health`, `/health/live`, `/health/executor` | 60 | — | 60s | `HEALTH_RATE_LIMIT_*` |
-| `POST /api/account/export` | — | 5 (per authenticated user) | 60 min | not configurable via env |
+| `GET /api/account/export` | — | 5 (per authenticated user) | 60 min | not configurable via env |
+| `POST /api/account/delete` | — | 5 (per authenticated user) | 60 min | not configurable via env |
 
 Admin endpoints (`/api/admin/*`) have no rate limiting beyond the global body
 and auth checks; the admin allowlist, not a limiter, is what restricts them.

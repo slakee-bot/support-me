@@ -18,6 +18,7 @@ import emailPreviewRouter from "./routes/emailPreview";
 import { errorHandler } from "./middleware/errorHandler";
 import { requestLogger } from "./middleware/requestLogger";
 import { checkSorobanRpc } from "./services/sorobanHealth";
+import { checkDatabase } from "./services/databaseHealth";
 import { executorHealth } from "./services/executorHealth";
 import { eventListenerHealth } from "./services/eventListenerHealth";
 import { networkReset } from "./services/networkReset";
@@ -29,6 +30,9 @@ import { clientIp, rateLimit } from "./middleware/rateLimit";
 
 const rateLimits = getRateLimitConfig();
 export const sorobanRpcCache = new TtlCache<{ status: "ok" | "down"; latencyMs?: number }>(5_000);
+// Same short cache as the RPC probe: /health is polled frequently, but a
+// `SELECT 1` only needs to run every few seconds to catch a dead connection (#680).
+export const databaseHealthCache = new TtlCache<{ status: "ok" | "down"; latencyMs?: number }>(5_000);
 export const healthIpLimiter = new RateLimiter(rateLimits.health.ipMax, rateLimits.health.windowMs);
 
 const app = express();
@@ -158,6 +162,7 @@ app.get("/health/live", healthRateLimit, (_req, res) => {
 
 app.get("/health", healthRateLimit, async (req, res) => {
   const sorobanRpc = await sorobanRpcCache.getOrSet("rpc", () => checkSorobanRpc());
+  const database = await databaseHealthCache.getOrSet("db", () => checkDatabase());
   const subscriptionExecutor = executorHealth.getHealth();
   const eventListener = eventListenerHealth.getHealth();
   const network = networkReset.getState();
@@ -166,22 +171,30 @@ app.get("/health", healthRateLimit, async (req, res) => {
   // unhealthy regardless of the other dependencies (#278). The runbook is in
   // docs/testnet-troubleshooting.md.
   //
-  // A cursor-recovery gap (#268) is reported as "degraded" rather than
-  // "unhealthy": it means a past window of events was permanently missed,
-  // which an operator should see and investigate, but the listener itself
-  // has already recovered and is polling normally again.
+  // A dead Postgres connection is also unhealthy (#680): every endpoint that
+  // reads or writes application data is down, so a green liveness signal would
+  // hide the outage from monitors.
+  //
+  // A cursor-recovery gap (#268) or a listener that has stopped polling
+  // successfully (#680) is reported as "degraded" rather than "unhealthy": in
+  // both cases an operator should see and investigate, but the API itself is
+  // still serving.
   const status =
     network.status === "reset_detected"
       ? "unhealthy"
-      : subscriptionExecutor.status === "unhealthy"
+      : database.status !== "ok"
         ? "unhealthy"
-        : subscriptionExecutor.status === "degraded"
-          ? "degraded"
-          : sorobanRpc.status !== "ok"
+        : subscriptionExecutor.status === "unhealthy"
+          ? "unhealthy"
+          : subscriptionExecutor.status === "degraded"
             ? "degraded"
-            : eventListener.gapDetected
+            : eventListener.stale
               ? "degraded"
-              : "ok";
+              : sorobanRpc.status !== "ok"
+                ? "degraded"
+                : eventListener.gapDetected
+                  ? "degraded"
+                  : "ok";
   // Public liveness stays minimal. The dependency breakdown (including the
   // listener cursor and reset reason) is only for authorized operators (#440).
   if (!hasHealthDetailAccess(req)) return res.json({ status });
@@ -189,7 +202,7 @@ app.get("/health", healthRateLimit, async (req, res) => {
     status,
     timestamp: new Date().toISOString(),
     network: network.status,
-    dependencies: { sorobanRpc, subscriptionExecutor, eventListener, network },
+    dependencies: { sorobanRpc, database, subscriptionExecutor, eventListener, network },
   });
 });
 

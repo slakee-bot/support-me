@@ -5,6 +5,9 @@ jest.mock("../../prisma", () => ({
 jest.mock("../../services/sorobanHealth", () => ({
   checkSorobanRpc: jest.fn().mockResolvedValue({ status: "ok", latencyMs: 4 }),
 }));
+jest.mock("../../services/databaseHealth", () => ({
+  checkDatabase: jest.fn().mockResolvedValue({ status: "ok", latencyMs: 1 }),
+}));
 jest.mock("../../services/networkReset", () => ({
   networkReset: {
     getState: jest.fn(() => ({
@@ -18,8 +21,9 @@ jest.mock("../../services/networkReset", () => ({
 }));
 
 import request from "supertest";
-import app, { sorobanRpcCache, healthIpLimiter } from "../../app";
+import app, { sorobanRpcCache, databaseHealthCache, healthIpLimiter } from "../../app";
 import { executorHealth } from "../../services/executorHealth";
+import { eventListenerHealth } from "../../services/eventListenerHealth";
 
 const DETAIL_SECRET = "operator-detail-secret";
 const detail = () => request(app).get("/health").set("X-Health-Detail-Key", DETAIL_SECRET);
@@ -30,7 +34,9 @@ const originalSecret = process.env.HEALTH_DETAIL_SECRET;
 
 beforeEach(() => {
   executorHealth.reset();
+  eventListenerHealth.reset();
   sorobanRpcCache.clear();
+  databaseHealthCache.clear();
   healthIpLimiter.clear();
   process.env.HEALTH_DETAIL_SECRET = DETAIL_SECRET;
 });
@@ -100,6 +106,43 @@ describe("GET /health", () => {
     const res = await detail();
     expect(res.body.status).toBe("degraded");
     expect(res.body.dependencies.sorobanRpc.status).toBe("down");
+  });
+
+  it("reports unhealthy when Postgres is down (#680)", async () => {
+    const { checkDatabase } = await import("../../services/databaseHealth");
+    (checkDatabase as jest.Mock).mockResolvedValueOnce({ status: "down" });
+
+    // The public response must not be a green "ok" while the database is down.
+    const publicRes = await request(app).get("/health");
+    expect(publicRes.status).toBe(200);
+    expect(publicRes.body).toEqual({ status: "unhealthy" });
+
+    const res = await detail();
+    expect(res.body.status).toBe("unhealthy");
+    expect(res.body.dependencies.database.status).toBe("down");
+  });
+
+  it("reports degraded when the event listener has not polled successfully within N intervals (#680)", async () => {
+    // A 1s cadence with a last success 10s ago is well past the staleness
+    // window (3 intervals).
+    eventListenerHealth.markStarted(1_000);
+    eventListenerHealth.recordPollSuccess(Date.now() - 10_000);
+
+    const publicRes = await request(app).get("/health");
+    expect(publicRes.body).toEqual({ status: "degraded" });
+
+    const res = await detail();
+    expect(res.body.status).toBe("degraded");
+    expect(res.body.dependencies.eventListener.stale).toBe(true);
+  });
+
+  it("stays ok while the event listener keeps polling successfully (#680)", async () => {
+    eventListenerHealth.markStarted(1_000);
+    eventListenerHealth.recordPollSuccess();
+
+    const res = await detail();
+    expect(res.body.status).toBe("ok");
+    expect(res.body.dependencies.eventListener.stale).toBe(false);
   });
 
   it("includes the subscription executor's run status and recent charge outcomes for operators", async () => {

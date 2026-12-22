@@ -194,6 +194,9 @@ export class SorobanEventListener {
     }
     if (this.timer) return;
 
+    // #680: record the real poll cadence so /health can tell a listener that
+    // has stopped succeeding polls from one that is simply between ticks.
+    eventListenerHealth.markStarted(POLL_INTERVAL_MS);
     this.timer = setInterval(() => {
       void this.poll();
     }, POLL_INTERVAL_MS);
@@ -210,6 +213,9 @@ export class SorobanEventListener {
       clearInterval(this.timer);
       this.timer = null;
     }
+    // #680: an intentional stop (network reset pause, shutdown) must not look
+    // like a stale listener to /health.
+    eventListenerHealth.markStopped();
   }
 
   /**
@@ -765,7 +771,13 @@ export class SorobanEventListener {
 
         if (result.events.length < EVENTS_PAGE_LIMIT) break;
       }
+      // #680: a tick that ran to completion (even with zero events) proves the
+      // loop is alive; clears the error recorded by any previous failed poll.
+      eventListenerHealth.recordPollSuccess();
     } catch (error) {
+      // #680: surface a poll that threw so /health reports the listener as
+      // degraded once failures outlast the staleness window.
+      eventListenerHealth.recordPollError(error);
       console.error(
         "SorobanEventListener: poll failed:",
         (error as Error).message,

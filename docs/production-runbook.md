@@ -106,7 +106,7 @@ enable them. Builds without all three values skip source-map uploads.
 
 - All API endpoints return 500 errors
 - Backend logs show Prisma connection errors: `Can't reach database server`
-- Health check may fail if DB check is implemented
+- `/health` returns `unhealthy` — its cached `SELECT 1` database probe fails (`/health/live` still returns `ok`, since it deliberately touches no dependencies)
 - Authentication fails even with valid signatures
 
 **Monitoring:**
@@ -154,7 +154,7 @@ enable them. Builds without all three values skip source-map uploads.
 ### Prevention
 
 - Set up database connection pooling
-- Implement database health checks in `/health` endpoint
+- Alert on `/health` reporting `unhealthy` (it includes a cached database probe)
 - Monitor database connection metrics
 - Keep database backups (see `docs/database-backups.md`)
 
