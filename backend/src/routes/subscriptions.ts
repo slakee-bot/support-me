@@ -11,6 +11,19 @@ import { assertCreatorAcceptsCurrency } from "../services/creatorCurrency";
 
 const router = Router();
 
+// The on-chain subscription id is globally unique, so an idempotent replay
+// may only ever return the caller's own row. A row recorded under a
+// different supporter means this caller is trying to claim someone else's
+// subscription, so ownership still applies on the replay path (#523).
+function assertSupporterOwnsSubscription(
+  subscription: { supporterAddress: string },
+  walletAddress: string | null
+): void {
+  if (subscription.supporterAddress !== walletAddress) {
+    throw new ForbiddenError("You can only record subscriptions you started yourself");
+  }
+}
+
 router.get(
   "/",
   authMiddleware,
@@ -106,6 +119,7 @@ router.post(
     // (assigned by the donation contract's own counter).
     const existing = await prisma.subscription.findUnique({ where: { onChainId } });
     if (existing) {
+      assertSupporterOwnsSubscription(existing, req.user.walletAddress);
       return res.status(200).json(existing);
     }
 
@@ -129,7 +143,10 @@ router.post(
       // row instead of surfacing a 409 for what is an idempotent request.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
         const winner = await prisma.subscription.findUnique({ where: { onChainId } });
-        if (winner) return res.status(200).json(winner);
+        if (winner) {
+          assertSupporterOwnsSubscription(winner, req.user.walletAddress);
+          return res.status(200).json(winner);
+        }
       }
       throw error;
     }

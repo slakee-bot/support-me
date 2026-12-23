@@ -976,7 +976,66 @@ describe("Creator wallet binding (#276)", () => {
       expect(mockedPrisma.creator.create).not.toHaveBeenCalled();
     });
 
-    it("maps a database unique-violation race to 409", async () => {
+    it("reports a wallet unique-violation race with the wallet message", async () => {
+      mockedPrisma.creator.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+          code: "P2002",
+          clientVersion: "test",
+          meta: { target: ["walletAddress"] },
+        }),
+      );
+
+      const res = await request(app)
+        .post("/api/creators/bob/create")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ walletAddress: OWN_WALLET });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("CONFLICT");
+      expect(res.body.error).toBe(
+        "This wallet address is already linked to another creator profile",
+      );
+    });
+
+    it("reports a username unique-violation race as 'Username already exists'", async () => {
+      mockedPrisma.creator.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+          code: "P2002",
+          clientVersion: "test",
+          meta: { target: ["username"] },
+        }),
+      );
+
+      const res = await request(app)
+        .post("/api/creators/bob/create")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ walletAddress: OWN_WALLET });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("CONFLICT");
+      expect(res.body.error).toBe("Username already exists");
+    });
+
+    it("reports a userId unique-violation race as 'User already has a creator profile'", async () => {
+      mockedPrisma.creator.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+          code: "P2002",
+          clientVersion: "test",
+          meta: { target: ["userId"] },
+        }),
+      );
+
+      const res = await request(app)
+        .post("/api/creators/bob/create")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ walletAddress: OWN_WALLET });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("CONFLICT");
+      expect(res.body.error).toBe("User already has a creator profile");
+    });
+
+    it("keeps the wallet message when the unique target cannot be identified", async () => {
       mockedPrisma.creator.create.mockRejectedValue(
         new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
           code: "P2002",
@@ -991,6 +1050,9 @@ describe("Creator wallet binding (#276)", () => {
 
       expect(res.status).toBe(409);
       expect(res.body.code).toBe("CONFLICT");
+      expect(res.body.error).toBe(
+        "This wallet address is already linked to another creator profile",
+      );
     });
 
     it("lets a user with no wallet (magic link) create a profile with no payout wallet", async () => {

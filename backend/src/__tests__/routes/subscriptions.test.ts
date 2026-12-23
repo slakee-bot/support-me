@@ -16,6 +16,7 @@ jest.mock("../../prisma", () => ({
 }));
 
 import request from "supertest";
+import { Prisma } from "@prisma/client";
 import app from "../../app";
 import prisma from "../../prisma";
 import { generateToken } from "../../middleware/auth";
@@ -358,6 +359,67 @@ describe("POST /api/subscriptions", () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual(existing);
+    expect(mockedPrisma.subscription.create).not.toHaveBeenCalled();
+  });
+
+  it("replays the winner's row when a concurrent duplicate loses the unique race", async () => {
+    mockedPrisma.creator.findUnique.mockResolvedValue({ id: 7, userId: 2, username: "bob" });
+    const winner = {
+      id: 1,
+      creatorId: 7,
+      supporterAddress: SUPPORTER,
+      onChainId: 0,
+    };
+    // The pre-check sees no row; the create then loses the unique race; the
+    // replay lookup finds the row the winning request inserted.
+    mockedPrisma.subscription.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+    mockedPrisma.subscription.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+        code: "P2002",
+        clientVersion: "test",
+        meta: { target: ["onChainId"] },
+      })
+    );
+
+    const res = await request(app)
+      .post("/api/subscriptions")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        creatorUsername: "bob",
+        supporterAddress: SUPPORTER,
+        token: "XLM",
+        amount: 10,
+        intervalSecs: 2592000,
+        onChainId: 0,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(winner);
+  });
+
+  it("rejects replaying a subscription recorded by another supporter", async () => {
+    mockedPrisma.creator.findUnique.mockResolvedValue({ id: 7, userId: 2, username: "bob" });
+    mockedPrisma.subscription.findUnique.mockResolvedValue({
+      id: 1,
+      creatorId: 7,
+      supporterAddress: OTHER_SUPPORTER,
+      onChainId: 0,
+    });
+
+    const res = await request(app)
+      .post("/api/subscriptions")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        creatorUsername: "bob",
+        supporterAddress: SUPPORTER,
+        token: "XLM",
+        amount: 10,
+        intervalSecs: 2592000,
+        onChainId: 0,
+      });
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("FORBIDDEN");
     expect(mockedPrisma.subscription.create).not.toHaveBeenCalled();
   });
 });

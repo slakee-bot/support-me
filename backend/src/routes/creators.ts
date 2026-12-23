@@ -69,6 +69,8 @@ export const leaderboardCache = new TtlCache<{ entries: LeaderboardEntry[]; tota
 leaderboardCache.startSweeping();
 
 const WALLET_TAKEN_MESSAGE = "This wallet address is already linked to another creator profile";
+const USERNAME_TAKEN_MESSAGE = "Username already exists";
+const USER_HAS_PROFILE_MESSAGE = "User already has a creator profile";
 
 // A creator profile may only be tied to a wallet its owner has proven control
 // of (#276): either the wallet they signed in with, or another wallet for
@@ -102,8 +104,23 @@ async function assertWalletAvailable(walletAddress: string, excludeCreatorId?: n
   }
 }
 
-function isUniqueViolation(err: unknown): boolean {
+function isUniqueViolation(err: unknown): err is Prisma.PrismaClientKnownRequestError {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+}
+
+// A create/update can lose a unique-constraint race on any of a creator's
+// three uniques: `username`, `userId`, or the partial `walletAddress` index
+// (#276). Report the field that actually collided instead of blaming the
+// wallet for every P2002 (#522). `meta.target` is the field name(s) Prisma
+// could attribute the violation to; an unidentifiable wallet conflict keeps
+// the original wallet message so existing behaviour is unchanged.
+function conflictMessageForUniqueTarget(target: unknown): string {
+  const targets = (Array.isArray(target) ? target : [target])
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.toLowerCase());
+  if (targets.some((value) => value.includes("username"))) return USERNAME_TAKEN_MESSAGE;
+  if (targets.some((value) => value.includes("userid"))) return USER_HAS_PROFILE_MESSAGE;
+  return WALLET_TAKEN_MESSAGE;
 }
 
 // Discovery/search: browse creators by name or username, sorted by newest
@@ -372,14 +389,14 @@ router.post(
 
     const existing = await prisma.creator.findUnique({ where: { username } });
     if (existing) {
-      throw new ConflictError("Username already exists");
+      throw new ConflictError(USERNAME_TAKEN_MESSAGE);
     }
 
     const userCreator = await prisma.creator.findUnique({
       where: { userId: req.user.id },
     });
     if (userCreator) {
-      throw new ConflictError("User already has a creator profile");
+      throw new ConflictError(USER_HAS_PROFILE_MESSAGE);
     }
 
     // Default to the wallet the user signed in with; a magic-link/OAuth user
@@ -403,8 +420,11 @@ router.post(
         },
       });
     } catch (err) {
-      // Lost a race with another request claiming the same wallet.
-      if (isUniqueViolation(err)) throw new ConflictError(WALLET_TAKEN_MESSAGE);
+      // Lost a race: another request may have claimed the same username or
+      // the user's single profile slot, or taken the wallet in the meantime.
+      // Map the actual unique target to its message rather than always
+      // reporting the wallet as taken (#522).
+      if (isUniqueViolation(err)) throw new ConflictError(conflictMessageForUniqueTarget(err.meta?.target));
       throw err;
     }
 
@@ -449,7 +469,9 @@ router.put(
         data: updates,
       });
     } catch (err) {
-      if (isUniqueViolation(err)) throw new ConflictError(WALLET_TAKEN_MESSAGE);
+      // Same unique-race mapping as create: a concurrent update may collide
+      // on the wallet's partial unique index (#522).
+      if (isUniqueViolation(err)) throw new ConflictError(conflictMessageForUniqueTarget(err.meta?.target));
       throw err;
     }
 

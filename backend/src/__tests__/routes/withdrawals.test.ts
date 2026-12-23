@@ -15,6 +15,7 @@ jest.mock("../../prisma", () => ({
 }));
 
 import request from "supertest";
+import { Prisma } from "@prisma/client";
 import app from "../../app";
 import prisma from "../../prisma";
 import { generateToken } from "../../middleware/auth";
@@ -349,5 +350,28 @@ describe("POST /api/withdrawals", () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual(existing);
     expect(mockedPrisma.withdrawal.create).not.toHaveBeenCalled();
+  });
+
+  it("replays the winner's row when a concurrent duplicate loses the unique race", async () => {
+    mockedPrisma.creator.findUnique.mockResolvedValue({ id: 7, userId: 1, username: "bob" });
+    const winner = { id: 1, creatorId: 7, amountIn: 10, anchorTxId: "tx-1" };
+    // The pre-check sees no row; the create then loses the (creatorId,
+    // anchorTxId) unique race; the replay lookup finds the winner's row.
+    mockedPrisma.withdrawal.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+    mockedPrisma.withdrawal.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+        code: "P2002",
+        clientVersion: "test",
+        meta: { target: ["creatorId", "anchorTxId"] },
+      })
+    );
+
+    const res = await request(app)
+      .post("/api/withdrawals")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ creatorUsername: "bob", amountIn: 10, anchorTxId: "tx-1" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(winner);
   });
 });
